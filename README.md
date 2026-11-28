@@ -10,6 +10,10 @@ operating system, no C, about 800 lines of assembly.
 
 Built by a 2-person team in Fall 2024 for Microprocessor Systems at Toronto Metropolitan University.
 
+![The eebot robot on the course maze](docs/maze.jpg)
+
+*The eebot robot and the course maze every team used (photo of the shared setup, not our run).*
+
 <!-- Demo video: add the link here -->
 
 ## How it works
