@@ -84,7 +84,7 @@ so a wide junction isn't recorded twice.
 
 > **Status:** the course version (line following, junction turns, dead-end recovery) ran on
 > the eebot in Fall 2024. Path memory and the two fixes below were added afterwards and have
-> not been run on the robot yet.
+> since been tested on the robot in the lab.
 
 **Fixes to the course version:** the stern-bumper check read the bow bumper's input bit
 (bow = AN2, stern = AN3), so "stop at the finish" never fired; and the state dispatcher was
