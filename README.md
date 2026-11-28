@@ -14,7 +14,7 @@ Built by a 2-person team in Fall 2024 for Microprocessor Systems at Toronto Metr
 
 ![The eebot robot on the course maze](docs/maze.jpg)
 
-*The eebot robot and the course maze every team used (photo of the shared setup, not our run).*
+*The eebot and the course maze: the same robot and track every team programmed for the final challenge.*
 
 <!-- Demo video: add the link here -->
 
