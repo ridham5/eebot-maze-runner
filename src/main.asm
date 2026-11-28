@@ -54,6 +54,18 @@ REV_TRN       EQU   5
 LEFT_ALIGN    EQU   6                     
 RIGHT_ALIGN   EQU   7                     
 
+; Path memory
+;-----------------
+LEARN         EQU   0                     ; first run: explore with the left-hand rule and record
+SOLVE         EQU   1                     ; later runs: replay the recorded, simplified path
+DIR_S         EQU   0                     ; junction decisions, in quarter turns clockwise,
+DIR_R         EQU   1                     ;   so three moves combine by adding them mod 4
+DIR_U         EQU   2
+DIR_L         EQU   3
+PATH_MAX      EQU   32                    ; most junction decisions we can store
+BOW_BUMP      EQU   %00000100             ; bow bumper on AN2 (active low)
+STERN_BUMP    EQU   %00001000             ; stern bumper on AN3 (active low)
+
 ; variable/data section
 ; ---------------------
               ORG   $3800
@@ -105,6 +117,12 @@ UNITS         ds.b  1                       ; 1 digit
 NO_BLANK      ds.b  1                       ; Used in ?leading zero? blanking by BCD2ASC
 HEX_TABLE       FCC   '0123456789ABCDEF'    ; Table for converting values
 BCD_SPARE     RMB   2
+MODE          dc.b  LEARN                 ; LEARN or SOLVE
+PATH_LEN      dc.b  0                     ; decisions stored in PATH
+PATH_IDX      dc.b  0                     ; next decision to replay
+JCT_LATCH     dc.b  0                     ; 1 while still over the junction just handled
+JCT_SEEN      dc.b  0                     ; bit0 = port branch, bit1 = starboard branch
+PATH          ds.b  PATH_MAX              ; recorded decisions (DIR_S/R/U/L)
 
 ; code section
 ;***************************************************************************************************
@@ -191,10 +209,12 @@ VERIFY_LEFT_ALIGN CMPA  #LEFT_ALIGN                         ; Verify if the robo
 VERIFY_RIGHT_TRN  CMPA  #RIGHT_TRN                          ; Verify if the robot's state is RIGHT_TURN
                   BNE   VERIFY_REV_TRN                    ; If not, move to REV_TURN state validation
                   JSR   RIGHT                               ; Validate RIGHT_TURN state                                      
+                  RTS                                       ; (was missing: fell into RIGHT_ALIGN)
 
 VERIFY_RIGHT_ALIGN CMPA  #RIGHT_ALIGN                       ; Verify if the robot's state is RIGHT_ALIGN
-                  JSR   RIGHT_ALIGN_DONE                   ; Validate RIGHT_ALIGN state
-                  RTS                                      ; INVALID state
+                  BNE   INVALID_STATE                       ; Unknown state: do nothing
+                  JSR   RIGHT_ALIGN_DONE                    ; Validate RIGHT_ALIGN state
+INVALID_STATE     RTS                                      ; INVALID state
 
 
 ;Movement
@@ -209,6 +229,12 @@ RELEASE           RTS
 
 FWD_ST            BRSET   PORTAD0, $04, NO_FWD_BUMP           ; Checks if bow bumper is hit                           
                   MOVB    #REV_TRN, CRNT_STATE                ; if true, enter the                                 
+                  LDAA    MODE                                ; Dead end while learning:
+                  CMPA    #SOLVE                              ; record a U-turn
+                  BEQ     DEAD_END_DONE
+                  LDAA    #DIR_U
+                  JSR     PUSH_DIR
+DEAD_END_DONE     CLR     JCT_LATCH
                                                               ; REV_TURN state                             
                   JSR     UPDT_DISPL                          ; Update the display                                
                   JSR     INIT_REV                                                                
@@ -219,7 +245,7 @@ FWD_ST            BRSET   PORTAD0, $04, NO_FWD_BUMP           ; Checks if bow bu
                   JSR     del_50us                                                                
                   LBRA    EXIT                                                                    
 
-NO_FWD_BUMP       BRSET   PORTAD0, $04, NO_FWD_REAR_BUMP      ; Checks if the stern bumper 
+NO_FWD_BUMP       BRSET   PORTAD0, STERN_BUMP, NO_FWD_REAR_BUMP      ; Checks if the stern bumper 
                   MOVB    #ALL_STOP, CRNT_STATE               ; if true, enter the                   
                   JSR     INIT_STOP                           ; ALL_STOP state
                   LBRA    EXIT 
@@ -235,31 +261,62 @@ NO_FWD_REAR_BUMP  LDAA    SENSOR_BOW
                   LDAA    SENSOR_LINE                                                             
                   ADDA    LINE_VARIANCE                                                                
                   CMPA    BASE_LINE                                                               
-                  BPL     CHECK_RIGHT_ALIGN                                                          
+                  LBPL     CHECK_RIGHT_ALIGN                                                          
                   LDAA    SENSOR_LINE                                                             
                   SUBA    LINE_VARIANCE                                                                
                   CMPA    BASE_LINE                                                              
-                  BMI     CHECK_LEFT_ALIGN
+                  LBMI     CHECK_LEFT_ALIGN
 
 ;***************************************************************************************************                                                                  
 
-NOT_ALIGNED       LDAA    SENSOR_PORT                                                            
-                  ADDA    PORT_VARIANCE                                                               
-                  CMPA    BASE_PORT                                                              
-                  BPL     PARTIAL_LEFT_TRN                                                        
-                  BMI     NO_PORT                                                             
+; Junction handling. A junction is any spot where the port or starboard sensor sees a branch.
+; Each junction is handled once (JCT_LATCH), then ignored until both side sensors are clear.
+NOT_ALIGNED       CLR     JCT_SEEN
+                  LDAA    SENSOR_PORT
+                  ADDA    PORT_VARIANCE
+                  CMPA    BASE_PORT
+                  BMI     CHK_STBD_SEEN
+                  BSET    JCT_SEEN, %00000001                 ; branch to the left
+CHK_STBD_SEEN     LDAA    SENSOR_STBD
+                  ADDA    STARBOARD_VARIANCE
+                  CMPA    BASE_STBD
+                  BMI     CHK_JCT
+                  BSET    JCT_SEEN, %00000010                 ; branch to the right
+CHK_JCT           TST     JCT_SEEN
+                  BNE     AT_JUNCTION
+                  CLR     JCT_LATCH                           ; past the junction: arm for the next one
+                  LBRA    EXIT
 
-NO_PORT           LDAA    SENSOR_BOW                                                             
-                  ADDA    BOW_VARIANCE                                                                 
-                  CMPA    BASE_BOW                                                                
-                  BPL     EXIT                                                                    
-                  BMI     NO_BOW                                                              
+AT_JUNCTION       TST     JCT_LATCH
+                  LBNE    EXIT                                ; already decided here: keep going
+                  MOVB    #1, JCT_LATCH
+                  LDAA    MODE
+                  CMPA    #SOLVE
+                  BEQ     REPLAY_JCT
 
-NO_BOW            LDAA    SENSOR_STBD                                                             
-                  ADDA    STARBOARD_VARIANCE                                                               
-                  CMPA    BASE_STBD                                                               
-                  BPL     PARTIAL_RIGHT_TRN                                                         
-                  BMI     EXIT 
+; LEARN: left-hand rule (left, else straight, else right), recording each choice
+                  BRCLR   JCT_SEEN, %00000001, LEARN_NO_LEFT
+                  LDAA    #DIR_L
+                  JSR     PUSH_DIR
+                  LBRA    PARTIAL_LEFT_TRN
+LEARN_NO_LEFT     LDAA    SENSOR_BOW
+                  ADDA    BOW_VARIANCE
+                  CMPA    BASE_BOW
+                  BMI     LEARN_RIGHT
+                  LDAA    #DIR_S
+                  JSR     PUSH_DIR
+                  LBRA    EXIT
+LEARN_RIGHT       LDAA    #DIR_R
+                  JSR     PUSH_DIR
+                  LBRA    PARTIAL_RIGHT_TRN
+
+; SOLVE: take the next decision from the simplified path
+REPLAY_JCT        JSR     POP_DIR
+                  CMPA    #DIR_L
+                  LBEQ    PARTIAL_LEFT_TRN
+                  CMPA    #DIR_R
+                  LBEQ    PARTIAL_RIGHT_TRN
+                  LBRA    EXIT                                ; DIR_S: straight through
 
 ;***************************************************************************************************
 
@@ -324,11 +381,62 @@ REV_TRN_ST        LDAA    SENSOR_BOW
                   JSR     INIT_FWD                                                                
                   BRA     EXIT                                                                    
 
-ALL_STOP_ST       BRSET   PORTAD0, %00000100, NO_START_BUMP                                       
-                  MOVB    #START, CRNT_STATE                                                      
+ALL_STOP_ST       BRSET   PORTAD0, BOW_BUMP, NO_START_BUMP    ; Bow bumper pressed?
+                  MOVB    #START, CRNT_STATE
+                  TST     PATH_LEN                            ; Learned a path already?
+                  BEQ     NO_START_BUMP
+                  MOVB    #SOLVE, MODE                        ; Yes: this run replays it
+                  CLR     PATH_IDX
+                  CLR     JCT_LATCH
 
 NO_START_BUMP     RTS                                                                             
 
+;***************************************************************************************************
+; Path memory subroutines
+;***************************************************************************************************
+; PUSH_DIR: append the decision in A to PATH, then simplify. Uses A, B, X.
+PUSH_DIR          LDAB    PATH_LEN
+                  CMPB    #PATH_MAX
+                  BHS     PUSH_DONE                           ; full: ignore
+                  LDX     #PATH
+                  STAA    B,X
+                  INC     PATH_LEN
+                  JSR     SIMPLIFY
+PUSH_DONE         RTS
+
+; SIMPLIFY: if the last three decisions are X, U, Y (a dead end in between),
+; replace them with the one turn that skips the dead end. Turns are stored in
+; quarter turns, so the replacement is just (X + U + Y) mod 4.
+;   L,U,L -> S    L,U,S -> R    S,U,L -> R    L,U,R -> U (the whole branch was a dead end)
+SIMPLIFY          LDAB    PATH_LEN
+                  CMPB    #3
+                  BLO     SIMP_DONE
+                  LDX     #PATH
+                  ABX                                         ; X -> one past the last decision
+                  LDAA    -2,X
+                  CMPA    #DIR_U
+                  BNE     SIMP_DONE
+                  LDAA    -3,X
+                  ADDA    -2,X
+                  ADDA    -1,X
+                  ANDA    #%00000011                          ; mod 4
+                  STAA    -3,X
+                  DEC     PATH_LEN
+                  DEC     PATH_LEN
+SIMP_DONE         RTS
+
+; POP_DIR: return the next stored decision in A (DIR_S once the path runs out). Uses A, B, X.
+POP_DIR           LDAB    PATH_IDX
+                  CMPB    PATH_LEN
+                  BHS     POP_EMPTY
+                  LDX     #PATH
+                  LDAA    B,X
+                  INC     PATH_IDX
+                  RTS
+POP_EMPTY         LDAA    #DIR_S
+                  RTS
+
+;***************************************************************************************************
 ; Initialization Subroutines
 ;***************************************************************************************************
 INIT_RIGHT        BSET    PORTA,%00000010          
